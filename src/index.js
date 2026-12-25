@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { setupPage, setupWebhook } from "./admin.js";
 import { buildRequests, extractMedia } from "./media.js";
 
 const SESSION_TTL = 24 * 60 * 60 * 1000;
@@ -24,7 +25,10 @@ function reply(chatId, text) {
 
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname !== "/webhook") return new Response(null, { status: 404 });
+    const url = new URL(request.url);
+    if (url.pathname === "/" && request.method === "GET") return setupPage(url);
+    if (url.pathname === "/setup") return setupWebhook(request, env, url);
+    if (url.pathname !== "/webhook") return new Response(null, { status: 404 });
     if (request.method !== "POST") return new Response(null, { status: 405 });
     if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET) return new Response(null, { status: 503 });
     if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {

@@ -26,6 +26,8 @@ function setup(t, outboundService) {
     cf: false,
     modules: [
       { type: "ESModule", path: "src/index.js" },
+      { type: "ESModule", path: "src/admin.js" },
+      { type: "ESModule", path: "src/register.js" },
       { type: "ESModule", path: "src/media.js" },
     ],
     compatibilityDate: "2026-01-01",
@@ -54,8 +56,100 @@ function setup(t, outboundService) {
     return reply;
   }
 
-  return { post, deliver };
+  return { mf, post, deliver };
 }
+
+const origin = "https://media.example.test";
+const setupHeaders = { Origin: origin, "X-Setup-Secret": bindings.WEBHOOK_SECRET };
+const webhook = { url: origin + "/webhook", max_connections: 1, allowed_updates: ["message"] };
+
+test("the setup page and rejected registration requests make no Telegram calls", async (t) => {
+  const calls = [];
+  const { mf } = setup(t, request => {
+    calls.push(request.url);
+    return Response.json({ ok: true, result: true });
+  });
+
+  const page = await mf.dispatchFetch(origin + "/");
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("Content-Type"), /^text\/html/i);
+  const html = await page.text();
+  assert.match(html, /注册 Webhook/);
+  assert.ok(!html.includes(bindings.WEBHOOK_SECRET));
+  assert.ok(!html.includes(bindings.BOT_TOKEN));
+
+  for (const headers of [
+    { ...setupHeaders, "X-Setup-Secret": "incorrect" },
+    { ...setupHeaders, Origin: "https://other.example.test" },
+  ]) {
+    const response = await mf.dispatchFetch(origin + "/setup", { method: "POST", headers });
+    const result = await response.json();
+    assert.equal(result.ok, false);
+    assert.ok(result.error);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("registration sets commands, uses the current HTTPS origin and verifies Telegram's configuration", async (t) => {
+  const calls = [];
+  const { mf } = setup(t, async request => {
+    calls.push({ url: request.url, body: await request.json() });
+    const result = request.url.endsWith("/getWebhookInfo") ? webhook : true;
+    return Response.json({ ok: true, result });
+  });
+  const response = await mf.dispatchFetch(origin + "/setup", { method: "POST", headers: setupHeaders });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+  const api = "https://api.telegram.org/bot" + bindings.BOT_TOKEN + "/";
+  assert.deepEqual(calls, [
+    {
+      url: api + "setMyCommands",
+      body: { commands: [
+        { command: "start", description: "开始" },
+        { command: "help", description: "帮助" },
+      ] },
+    },
+    {
+      url: api + "setWebhook",
+      body: { ...webhook, secret_token: bindings.WEBHOOK_SECRET, drop_pending_updates: false },
+    },
+    { url: api + "getWebhookInfo", body: {} },
+  ]);
+});
+
+test("a Telegram 401 stops setup and hides the upstream description and token", async (t) => {
+  const calls = [];
+  const marker = "private-telegram-error";
+  const { mf } = setup(t, request => {
+    calls.push(request.url.split("/").at(-1));
+    return Response.json({
+      ok: false, error_code: 401, description: marker + " " + bindings.BOT_TOKEN,
+    }, { status: 401 });
+  });
+  const response = await mf.dispatchFetch(origin + "/setup", { method: "POST", headers: setupHeaders });
+  const result = await response.json();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /(?:检查|核对).*BOT_TOKEN/);
+  const body = JSON.stringify(result);
+  assert.ok(!body.includes(marker));
+  assert.ok(!body.includes(bindings.BOT_TOKEN));
+  assert.deepEqual(calls, ["setMyCommands"]);
+});
+
+test("a successful setWebhook still reports failure if the verified URL differs", async (t) => {
+  const calls = [];
+  const { mf } = setup(t, request => {
+    const method = request.url.split("/").at(-1);
+    calls.push(method);
+    const result = method === "getWebhookInfo" ? { ...webhook, url: "https://old.example.test/webhook" } : true;
+    return Response.json({ ok: true, result });
+  });
+  const response = await mf.dispatchFetch(origin + "/setup", { method: "POST", headers: setupHeaders });
+  const result = await response.json();
+  assert.equal(result.ok, false);
+  assert.ok(result.error);
+  assert.deepEqual(calls, ["setMyCommands", "setWebhook", "getWebhookInfo"]);
+});
 
 test("webhook authenticates, isolates private chats and emits one album across retries", async (t) => {
   const sent = [];

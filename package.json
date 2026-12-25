@@ -1,0 +1,20 @@
+{
+  "name": "media-group-worker",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "node --test",
+    "check": "wrangler deploy --dry-run",
+    "predeploy": "node scripts/webhook.js --check",
+    "deploy": "wrangler deploy --secrets-file .dev.vars",
+    "webhook": "node scripts/webhook.js"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261217.1",
+    "wrangler": "4.177.0"
+  }
+}
